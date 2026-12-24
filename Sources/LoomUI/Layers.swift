@@ -203,6 +203,7 @@ class LoomLayer: LoomMotionLayer {
     var hasEffectSublayers = false
     var hasRipples = false
     var mayMove = false
+    var retirement = 0
     var hasFilters = false
     var pressTransform: CATransform3D?
     private(set) var modelOpacity: Float = 1

@@ -284,6 +284,71 @@ final class GridCellMotionTests: XCTestCase {
         XCTAssertEqual(try pixels(view), try pixels(fresh))
     }
 
+    private func nestedFades(rowTransition: String = "") throws -> LoomView {
+        let view = LoomView(document: try LoomCompiler.compile("""
+        state box = true
+        state inner = true
+        state rows = []
+        VStack(spacing: 0) {
+            if box {
+                ZStack { if inner { Rect().fill("#00ff00").frame(width: 20, height: 20).transition("fade|fade/1.0").id("inner") } }.frame(width: 200, height: 40).background("#ff0000").transition("fade|fade/0.1")
+            }
+            for r in rows key r { Rect().fill("#0000ff").frame(width: 30, height: 30)\(rowTransition).id("r\\(r)") }
+        }
+        """), context: LoomUIContext(theme: .light, localize: { $0 }), frame: NSRect(x: 0, y: 0, width: 300, height: 400))
+        open(view)
+        view.updateNow()
+        CATransaction.flush()
+        return view
+    }
+
+    private func change(_ view: LoomView, _ name: String, _ value: Value, animated: Bool = true) {
+        view.structuralAnimation = animated ? 0.25 : 0
+        view.runtime.set(name, value)
+        view.updateNow()
+        CATransaction.flush()
+    }
+
+    private func rows(_ view: LoomView, _ ids: [Int]) throws -> [LoomLayer] {
+        try ids.map { try XCTUnwrap(view.element(id: "r\($0)")?.renderObject as? LoomLayer, "\($0)") }
+    }
+
+    func testAChildThatFadesLongerThanItsParentIsPooledOnce() throws {
+        let view = try nestedFades()
+        change(view, "inner", .bool(false))
+        wait(0.05)
+        change(view, "box", .bool(false))
+        wait(2)
+        change(view, "rows", .list((0..<4).map { .int($0) }), animated: false)
+        XCTAssertEqual(Set(try rows(view, Array(0..<4)).map { ObjectIdentifier($0) }).count, 4)
+    }
+
+    func testALateCompletionLeavesALayerThatFadesAgainAlone() throws {
+        let view = try nestedFades(rowTransition: ".transition(\"fade|fade/1.0\")")
+        let inner = try XCTUnwrap(view.element(id: "inner")?.renderObject as? LoomLayer)
+        change(view, "inner", .bool(false))
+        wait(0.05)
+        change(view, "box", .bool(false))
+        let deadline = Date(timeIntervalSinceNow: 5)
+        while inner.superlayer != nil, Date() < deadline { RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.001)) }
+        XCTAssertNil(inner.superlayer)
+        view.structuralAnimation = 0
+        view.runtime.set("rows", .list([.int(0), .int(1)]))
+        view.updateNow()
+        let reused = try rows(view, [0, 1])
+        XCTAssertTrue(reused.contains { $0 === inner })
+        view.structuralAnimation = 0.25
+        view.runtime.set("rows", .list([]))
+        view.updateNow()
+        CATransaction.flush()
+        wait(0.4)
+        for layer in reused { XCTAssertNotNil(layer.superlayer) }
+        wait(1.5)
+        for layer in reused { XCTAssertNil(layer.superlayer) }
+        change(view, "rows", .list((0..<4).map { .int($0) }), animated: false)
+        XCTAssertEqual(Set(try rows(view, Array(0..<4)).map { ObjectIdentifier($0) }).count, 4)
+    }
+
     private func picker(flattens: Bool) throws -> LoomView {
         let view = LoomView(document: try LoomCompiler.compile("""
         state pick = -1

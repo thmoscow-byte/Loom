@@ -334,6 +334,7 @@ final class Renderer {
     let inlineMediaLayers = NSHashTable<TextLayer>.weakObjects()
     private(set) var playingHosts: [LoomLayer] = []
     private var retiringHosts: [ObjectIdentifier: [LoomLayer]] = [:]
+    private var retirements = 0
     let dataHostedLayers = NSHashTable<LoomLayer>.weakObjects()
     let activeHosts = NSHashTable<LoomLayer>.weakObjects()
     var activeSlack: HostedPlaybackSlack?
@@ -691,6 +692,7 @@ final class Renderer {
 
     private func recycle(_ l: LoomLayer) {
         l.themeBits = []
+        l.retirement = 0
         if pausedLayers.count > 0 { unpause(within: l) }
         if !viewportImages.isEmpty, takeViewportImage(ObjectIdentifier(l)) != nil { Renderer.resetViewport(l) }
         if LoomLayerRedirects.isClass(l, PieChartLayer.self), let p = l as? PieChartLayer { pieCharts.remove(p) }
@@ -1045,9 +1047,15 @@ final class Renderer {
 
     private typealias RetiringMasks = [(owner: LoomLayer, mask: LoomSlicedImageMask)]
 
-    private func finishRetirementInFrame(_ layer: LoomLayer, masks: RetiringMasks) {
-        let finish = { self.finishRetirement(layer, masks: masks) }
-        if !LoomFrameCommit.inNextFrame(finish) { finish() }
+    private func retirement(of layer: LoomLayer, masks: RetiringMasks) -> () -> Void {
+        retirements += 1
+        let number = retirements
+        layer.retirement = number
+        let finish = {
+            guard layer.retirement == number else { return }
+            self.finishRetirement(layer, masks: masks)
+        }
+        return { if !LoomFrameCommit.inNextFrame(finish) { finish() } }
     }
 
     private func finishRetirement(_ layer: LoomLayer, masks: RetiringMasks) {
@@ -1107,7 +1115,7 @@ final class Renderer {
             move.fillMode = .forwards
             move.isRemovedOnCompletion = false
             CATransaction.begin()
-            CATransaction.setCompletionBlock { self.finishRetirementInFrame(l, masks: masks) }
+            CATransaction.setCompletionBlock(retirement(of: l, masks: masks))
             l.add(move, forKey: slide.fade ? "retireSlide" : "retire")
             if slide.fade {
                 l.add(Renderer.sideOpacity(from: l.presentation()?.opacity ?? l.opacity, to: 0, curve: nil, duration: duration, timing: LoomSlide.fadeTiming(spring: spring, timing: timing)), forKey: "retire")
@@ -1121,7 +1129,7 @@ final class Renderer {
         let shown = l.presentation() ?? l
         let o = soft ? LoomNativeMotion.softFade(from: shown.opacity, to: 0) : Renderer.sideOpacity(from: shown.opacity, to: 0, curve: side.curve, duration: duration, timing: timing)
         CATransaction.begin()
-        CATransaction.setCompletionBlock { self.finishRetirementInFrame(l, masks: masks) }
+        CATransaction.setCompletionBlock(retirement(of: l, masks: masks))
         l.add(o, forKey: "retire")
         let name = side.name
         if name == "softShrink" || name == "nativeSoftShrink" {
@@ -1396,7 +1404,7 @@ final class Renderer {
                 if quietAppears { l.zPosition = -1 }
                 fade = linear
             }
-            CATransaction.setCompletionBlock { self.finishRetirementInFrame(l, masks: masks) }
+            CATransaction.setCompletionBlock(retirement(of: l, masks: masks))
             l.add(fade, forKey: "retire")
             l.animating = false
             l.opacity = 0
